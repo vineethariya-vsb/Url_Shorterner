@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snip - Cloud URL Shortener</title>
+<style>
+  :root{--bg:#0b1020;--card:#141b31;--line:#28324f;--text:#eef1fb;--muted:#9aa6c7;--a:#7c5cff;--b:#22d3ee}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,sans-serif;color:var(--text);background:radial-gradient(800px 500px at 10% -10%,#31206b,transparent),radial-gradient(700px 500px at 100% 0,#0b4a63,transparent),var(--bg);min-height:100vh}
+  main{max-width:860px;margin:auto;padding:32px 16px 100px}
+  header{text-align:center;margin-bottom:28px}
+  h1{font-size:clamp(30px,6vw,48px);margin:8px 0;background:linear-gradient(90deg,#b7a6ff,var(--b));-webkit-background-clip:text;background-clip:text;color:transparent}
+  h2{margin:0 0 12px;font-size:19px} h3{margin:0 0 10px;font-size:14px;color:var(--muted)}
+  p{color:var(--muted)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px;margin-bottom:18px;box-shadow:0 12px 30px #0005}
+  input,button{font:inherit;border-radius:10px;border:1px solid var(--line);padding:12px;color:var(--text);background:#0d1326;min-width:0}
+  input{width:100%} input:focus,button:focus-visible{outline:2px solid var(--b)}
+  button{cursor:pointer;border:0;background:linear-gradient(90deg,var(--a),#2563eb);font-weight:600}
+  button:disabled{opacity:.6}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:12px 0}
+  .row{display:flex;gap:8px}
+  #result{margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;overflow-wrap:anywhere}
+  a{color:var(--b);font-size:18px}
+  .total{font-size:42px;font-weight:700}
+  .panel{background:#0d1326;border:1px solid var(--line);border-radius:14px;padding:14px}
+  svg{width:100%;height:auto;display:block}
+  .legend{display:flex;justify-content:space-between;gap:8px;font-size:14px;margin:6px 0}
+  .track{height:8px;background:var(--line);border-radius:8px;overflow:hidden}
+  .fill{height:100%;background:linear-gradient(90deg,var(--a),var(--b));border-radius:8px}
+  #toggle{position:fixed;right:18px;bottom:18px;border-radius:40px;padding:14px 20px;box-shadow:0 8px 24px #0008}
+  #chat{position:fixed;right:12px;bottom:82px;width:min(360px,calc(100vw - 24px));height:min(480px,70vh);display:flex;flex-direction:column;margin:0;padding:14px}
+  #chat[hidden]{display:none}
+  #log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px}
+  .msg{padding:9px 12px;border-radius:12px;max-width:85%;font-size:14px;background:#222b49;align-self:flex-start;overflow-wrap:anywhere}
+  .me{background:var(--a);align-self:flex-end}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+  .chips button{font-size:12px;padding:6px 10px;background:#222b49}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <svg viewBox="0 0 64 64" style="width:64px;margin:auto" aria-hidden="true">
+    <rect width="64" height="64" rx="16" fill="#7c5cff"/>
+    <path d="M27 37l10-10M24 30l-5 5a7 7 0 0010 10l5-5M40 34l5-5a7 7 0 00-10-10l-5 5" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round"/>
+  </svg>
+  <h1>Snip your long links</h1>
+  <p>Short links with custom names, expiry and click analytics.</p>
+</header>
+
+<form class="card" id="form">
+  <input id="url" aria-label="Long URL" placeholder="Paste a long URL, e.g. https://example.com/page" required>
+  <div class="grid">
+    <input id="alias" aria-label="Custom alias" placeholder="Custom alias (optional)">
+    <input id="days" aria-label="Expiry in days" type="number" min="0" max="365" placeholder="Expire after days (optional)">
+  </div>
+  <button id="create" style="width:100%">Shorten link</button>
+  <div id="result" aria-live="polite"></div>
+</form>
+
+<section class="card">
+  <h2>Analytics</h2>
+  <form class="row" id="statsForm">
+    <input id="code" aria-label="Short code" placeholder="Short code" required>
+    <button>Show stats</button>
+  </form>
+  <div id="stats" aria-live="polite"><p>Create a link, open it a few times, then check its stats.</p></div>
+</section>
+</main>
+
+<button id="toggle" aria-expanded="false">&#128172; Ask AI</button>
+<section class="card" id="chat" hidden aria-label="Chat assistant">
+  <h2>Link assistant</h2>
+  <div id="log" aria-live="polite"></div>
+  <div class="chips" id="chips"></div>
+  <form class="row" id="chatForm">
+    <input id="question" maxlength="300" aria-label="Your question" placeholder="Ask about URL shorteners">
+    <button>Send</button>
+  </form>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+// textContent only, so stored values can never run as HTML
+const el = (tag, text = "", cls = "") => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
+const svg = (tag, attrs) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+
+async function api(path, body) {
+  try {
+    const res = await fetch(path, body && {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const data = await res.json();
+    return res.ok ? data : {error: data.error || data.message || "Request failed"};
+  } catch { return {error: "Could not reach the server"}; }
+}
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  $("create").disabled = true;
+  const data = await api("/api/links", {url: $("url").value, alias: $("alias").value, expires_in_days: $("days").value});
+  $("create").disabled = false;
+  if (data.error) return $("result").replaceChildren(el("span", data.error));
+  const link = el("a", location.origin + "/" + data.code);
+  link.href = link.textContent; link.target = "_blank";
+  const copy = el("button", "Copy");
+  copy.type = "button";
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(link.href); copy.textContent = "Copied!"; }
+    catch { copy.textContent = "Copy failed"; }
+  };
+  $("result").replaceChildren(link, copy);
+  $("code").value = data.code;
+};
+
+function dateChart(counts) {
+  const panel = el("div", "", "panel");
+  panel.append(el("h3", "Clicks by date (UTC), last 14 active days"));
+  const days = Object.entries(counts).sort().slice(-14);
+  const max = Math.max(...days.map(d => d[1]));
+  const chart = svg("svg", {viewBox: "0 0 600 180", role: "img", "aria-label": "Clicks by date"});
+  const slot = 600 / Math.max(days.length, 7);
+  days.forEach(([day, n], i) => {
+    const h = n / max * 125, x = i * slot + slot * .2, w = slot * .6;
+    chart.append(svg("rect", {x, y: 150 - h, width: w, height: h, rx: 6, fill: "#7c5cff"}));
+    for (const [text, y] of [[n, 142 - h], [day.slice(5), 170]]) {
+      const label = svg("text", {x: x + w / 2, y, fill: "#9aa6c7", "font-size": 12, "text-anchor": "middle"});
+      label.textContent = text; chart.append(label);
+    }
+  });
+  panel.append(chart);
+  return panel;
+}
+
+function breakdown(title, counts, total) {
+  const panel = el("div", "", "panel");
+  panel.append(el("h3", title));
+  for (const [name, n] of Object.entries(counts).sort((a, b) => b[1] - a[1])) {
+    const label = el("div", "", "legend");
+    label.append(el("span", name), el("span", n + " (" + Math.round(n / total * 100) + "%)"));
+    const track = el("div", "", "track"), fill = el("div", "", "fill");
+    fill.style.width = n / total * 100 + "%";
+    track.append(fill); panel.append(label, track);
+  }
+  return panel;
+}
+
+$("statsForm").onsubmit = async e => {
+  e.preventDefault();
+  const data = await api("/api/stats/" + encodeURIComponent($("code").value.trim()));
+  const box = $("stats");
+  if (data.error) return box.replaceChildren(el("p", data.error));
+  box.replaceChildren(el("div", data.total, "total"), el("p", "total clicks"));
+  if (!data.total) return box.append(el("p", "No clicks yet. Open the short link, then refresh."));
+  const grid = el("div", "", "grid");
+  grid.append(breakdown("Devices", data.by_device, data.total), breakdown("Countries", data.by_country, data.total));
+  box.append(dateChart(data.by_date), grid);
+};
+
+function say(text, mine) {
+  const m = el("div", text, mine ? "msg me" : "msg");
+  $("log").append(m); $("log").scrollTop = $("log").scrollHeight;
+  return m;
+}
+let busy = false;
+async function ask(question) {
+  if (busy || !question.trim()) return;
+  busy = true;
+  say(question, true); $("question").value = "";
+  const wait = say("Typing...");
+  const data = await api("/api/chat", {question});
+  wait.textContent = data.error || data.answer;
+  $("log").scrollTop = $("log").scrollHeight;
+  busy = false;
+}
+say("Hi! Ask me anything about short links or this project.");
+for (const q of ["What is a URL shortener?", "How do I use an alias?", "Explain the architecture"]) {
+  const chip = el("button", q); chip.type = "button"; chip.onclick = () => ask(q); $("chips").append(chip);
+}
+$("chatForm").onsubmit = e => { e.preventDefault(); ask($("question").value); };
+$("toggle").onclick = () => {
+  $("chat").hidden = !$("chat").hidden;
+  $("toggle").setAttribute("aria-expanded", !$("chat").hidden);
+  if (!$("chat").hidden) $("question").focus();
+};
+</script>
+</body>
+</html>
